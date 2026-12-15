@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.env
+
+# Virtual environments
+.venv
+
+# Local PDF parse artifacts
+/data/parsed/
+/data/
+
+sm2.pdf
+mod1.pdf
