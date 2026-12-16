@@ -1,0 +1,21 @@
+services:
+  infinity:
+    image: michaelf34/infinity:0.0.78-cpu
+    command:
+      - v2
+      - --model-id
+      - BAAI/bge-small-en-v1.5
+      - --revision
+      - 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a
+      - --port
+      - '7997'
+    environment:
+      INFINITY_TRUST_REMOTE_CODE: 'false'
+      INFINITY_ANONYMOUS_USAGE_STATS: 'false'
+    ports:
+      - '127.0.0.1:7997:7997'
+    volumes:
+      - infinity-models:/app/.cache/huggingface
+
+volumes:
+  infinity-models:

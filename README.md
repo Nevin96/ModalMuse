@@ -31,3 +31,29 @@ uv run modelmuse chunk ".\data\parsed\<bundle-id>\manifest.json"
 The command writes `chunks.jsonl` beside the manifest. Each record holds the passage text, token count, document ID, source page, and stable chunk ID. Chunks fit within 512 BGE tokens including special tokens. The splitter prefers paragraph breaks near the limit and carries roughly 50 content tokens into the next chunk.
 
 The first run may download the tokenizer from Hugging Face. The command reports tokenizer setup time, chunking throughput, and average and maximum chunk size. Compare those numbers on two bundles and inspect neighboring records to see how the overlap works.
+
+## Embed text with Infinity
+
+Start the local CPU server from the project directory. Its first startup downloads the container image and BGE model. The model cache persists in a Docker volume.
+
+```powershell
+docker compose up -d infinity
+docker compose logs -f infinity
+```
+
+Once Infinity is listening on port 7997, open your `chunks.jsonl` and write a question about the first passage. Compare it with an unrelated question using the same 384-dimensional BGE model. Cosine similarity measures how closely the two vectors point in the same direction. Use `--chunk-id` to select a different passage.
+
+Set `CHUNKS` in the same `.env` file as your LlamaParse key. Replace `<bundle-id>` with your parsed bundle's folder name.
+
+```dotenv
+CHUNKS='.\data\parsed\<bundle-id>\chunks.jsonl'
+```
+
+Run both commands from the project directory. An explicit path immediately after `embed` or `embed-check` overrides the configured path for that run.
+
+```powershell
+uv run modelmuse embed-check "<question about the first passage>" "How do I bake sourdough?"
+uv run modelmuse embed --batch-size 16
+```
+
+Expect the relevant question to score higher for a well-chosen example. The batch command reports throughput and writes `embeddings.jsonl` next to the input. Every row keeps its chunk ID, source page, and text alongside its vector. Both commands use the local Infinity `/embeddings` endpoint by default. The initial download fetches model files from Hugging Face, and the embedding requests send the passages to the local container.

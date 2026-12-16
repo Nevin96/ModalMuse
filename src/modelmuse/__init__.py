@@ -1,9 +1,13 @@
 import argparse
+import os
 import sys
 from pathlib import Path
 from time import perf_counter
 
+from dotenv import load_dotenv
+
 from .chunk import ChunkingError, chunk_bundle, load_tokenizer
+from .embed import DEFAULT_BATCH_SIZE, DEFAULT_ENDPOINT, EmbeddingError, check_similarity, embed_chunks
 from .ingest import IngestionError, ingest_pdf
 
 
@@ -16,10 +20,22 @@ def main() -> int:
     ingest.add_argument("--output-dir", type=Path, default=Path("data/parsed"))
     chunk = commands.add_parser("chunk", help="Split parsed page Markdown into text chunks")
     chunk.add_argument("manifest", type=Path, help="Path to the ingestion manifest.json")
+    embed = commands.add_parser("embed", help="Embed all text chunks with local Infinity")
+    embed.add_argument("chunks", nargs="?", type=Path, help="Path to chunks.jsonl (defaults to CHUNKS)")
+    embed.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
+    embed.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
+    check = commands.add_parser("embed-check", help="Compare one passage with two questions")
+    check.add_argument("chunks", nargs="?", type=Path, help="Path to chunks.jsonl (defaults to CHUNKS)")
+    check.add_argument("question", help="Question relevant to the selected chunk")
+    check.add_argument("unrelated", help="Unrelated question for comparison")
+    check.add_argument("--chunk-id", help="Chunk to compare (default: first chunk)")
+    check.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
     args = parser.parse_args()
 
     if args.command == "chunk":
         return _run_chunk(args.manifest)
+    if args.command in {"embed", "embed-check"}:
+        return _run_embedding(args)
 
     start = perf_counter()
     try:
@@ -50,4 +66,33 @@ def _run_chunk(manifest: Path) -> int:
     print(f"Created {stats.path} ({stats.count} chunks)")
     print(f"Tokenizer: {ready - start:.2f}s | Chunking: {elapsed:.2f}s ({rate:.1f} chunks/s)")
     print(f"Tokens per chunk: {average:.1f} average, {stats.max_tokens} max")
+    return 0
+
+
+def _run_embedding(args: argparse.Namespace) -> int:
+    """Run the comparison or write a complete batch of document embeddings."""
+    try:
+        chunks = args.chunks
+        if chunks is None:
+            # Keep a one-off CLI path ahead of the shell and .env defaults.
+            load_dotenv(Path.cwd() / ".env", override=False, interpolate=False, encoding="utf-8-sig")
+            configured_path = os.getenv("CHUNKS")
+            if not configured_path or not configured_path.strip():
+                raise EmbeddingError("Set CHUNKS in .env or pass the path to chunks.jsonl.")
+            chunks = Path(configured_path)
+
+        if args.command == "embed-check":
+            chunk, relevant, unrelated = check_similarity(
+                chunks, args.question, args.unrelated, args.endpoint, args.chunk_id
+            )
+            print(f"Chunk {chunk['chunk_id']} (page {chunk['page_number']})")
+            print(f"Cosine similarity: relevant {relevant:.4f} | unrelated {unrelated:.4f}")
+        else:
+            start = perf_counter()
+            output, count = embed_chunks(chunks, args.endpoint, args.batch_size)
+            elapsed = perf_counter() - start
+            print(f"Created {output} ({count} embeddings, {elapsed:.2f}s, {count / elapsed:.1f} chunks/s)")
+    except (EmbeddingError, OSError, UnicodeError) as exc:
+        print(f"Embedding failed: {exc}", file=sys.stderr)
+        return 1
     return 0
