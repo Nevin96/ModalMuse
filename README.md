@@ -57,3 +57,15 @@ uv run modelmuse embed --batch-size 16
 ```
 
 Expect the relevant question to score higher for a well-chosen example. The batch command reports throughput and writes `embeddings.jsonl` next to the input. Every row keeps its chunk ID, source page, and text alongside its vector. Both commands use the local Infinity `/embeddings` endpoint by default. The initial download fetches model files from Hugging Face, and the embedding requests send the passages to the local container.
+
+## Search a PDF by meaning
+
+With Infinity running, ask a question whose answer you can locate in the PDF.
+
+```powershell
+uv run modelmuse search "How does a robot avoid unexpected obstacles?" --top-k 5
+```
+
+Search reads `embeddings.jsonl` beside the configured `CHUNKS` file. Use `--embeddings PATH` to choose a different file or `--endpoint URL` to select the Infinity endpoint.
+
+Infinity embeds the question once. The local search scans every passage, computes cosine similarity, and keeps the highest scores. Ties follow file order. Check the page number and passage text against the PDF and record the rank of the first passage that answers the question. The CLI reports query embedding time and scan time separately.

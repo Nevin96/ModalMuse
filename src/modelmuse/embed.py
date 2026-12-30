@@ -21,6 +21,16 @@ class EmbeddingError(Exception):
     """The text could not be embedded or the returned vectors were invalid."""
 
 
+def validate_vector(vector: object) -> None:
+    """Check vectors from both Infinity and saved embedding records."""
+    if not isinstance(vector, list) or len(vector) != DIMENSIONS:
+        raise ValueError(f"expected {DIMENSIONS} dimensions")
+    if any(type(value) not in (int, float) or not isfinite(value) for value in vector):
+        raise ValueError("invalid vector value")
+    if not any(vector):
+        raise ValueError("zero vector")
+
+
 def request_embeddings(texts: list[str], endpoint: str) -> list[list[float]]:
     """Embed a batch with Infinity and return vectors in the same order as the input."""
     payload = {"model": TOKENIZER_MODEL, "input": texts, "encoding_format": "float"}
@@ -46,12 +56,7 @@ def request_embeddings(texts: list[str], endpoint: str) -> list[list[float]]:
             index, vector = row["index"], row["embedding"]
             if type(index) is not int or index in ordered:
                 raise ValueError("invalid or repeated index")
-            if not isinstance(vector, list) or len(vector) != DIMENSIONS:
-                raise ValueError("wrong vector size")
-            if any(type(value) not in (int, float) or not isfinite(value) for value in vector):
-                raise ValueError("invalid vector value")
-            if not any(vector):
-                raise ValueError("zero vector")
+            validate_vector(vector)
             ordered[index] = vector
         if ordered.keys() != set(range(len(texts))):
             raise ValueError("missing or unexpected indices")
@@ -69,7 +74,7 @@ def cosine_similarity(left: list[float], right: list[float]) -> float:
     return fsum((a / left_norm) * (b / right_norm) for a, b in zip(left, right))
 
 
-def _read_chunks(source: TextIO) -> Iterator[dict]:
+def read_chunks(source: TextIO) -> Iterator[dict]:
     """Read and validate the records written by the chunk command."""
     for line_number, line in enumerate(source, start=1):
         try:
@@ -98,7 +103,7 @@ def embed_chunks(chunks: Path, endpoint: str, batch_size: int) -> tuple[Path, in
     with TemporaryDirectory(dir=chunks.parent, prefix=".embeddings-") as temporary:
         staged = Path(temporary) / output.name
         with chunks.open(encoding="utf-8") as source, staged.open("w", encoding="utf-8", newline="\n") as target:
-            for batch in batched(_read_chunks(source), batch_size):
+            for batch in batched(read_chunks(source), batch_size):
                 vectors = request_embeddings([chunk["text"] for chunk in batch], endpoint)
                 for chunk, vector in zip(batch, vectors, strict=True):
                     record = {**chunk, "embedding_model": TOKENIZER_MODEL, "embedding": vector}
@@ -117,7 +122,7 @@ def check_similarity(
     if not question.strip() or not unrelated.strip():
         raise EmbeddingError("Provide two nonempty questions for the comparison.")
     with chunks.open(encoding="utf-8") as source:
-        chunk = next((row for row in _read_chunks(source) if chunk_id is None or row["chunk_id"] == chunk_id), None)
+        chunk = next((row for row in read_chunks(source) if chunk_id is None or row["chunk_id"] == chunk_id), None)
     if chunk is None:
         raise EmbeddingError("No matching chunk found in the input file.")
 

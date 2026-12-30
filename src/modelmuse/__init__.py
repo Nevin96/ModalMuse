@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from .chunk import ChunkingError, chunk_bundle, load_tokenizer
 from .embed import DEFAULT_BATCH_SIZE, DEFAULT_ENDPOINT, EmbeddingError, check_similarity, embed_chunks
 from .ingest import IngestionError, ingest_pdf
+from .search import embed_question, search_local
 
 
 def main() -> int:
@@ -30,12 +31,19 @@ def main() -> int:
     check.add_argument("unrelated", help="Unrelated question for comparison")
     check.add_argument("--chunk-id", help="Chunk to compare (default: first chunk)")
     check.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
+    search = commands.add_parser("search", help="Rank saved passages by exact cosine similarity")
+    search.add_argument("question")
+    search.add_argument("--embeddings", type=Path, help="Path to embeddings.jsonl (defaults to beside CHUNKS)")
+    search.add_argument("--top-k", type=int, default=5)
+    search.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
     args = parser.parse_args()
 
     if args.command == "chunk":
         return _run_chunk(args.manifest)
     if args.command in {"embed", "embed-check"}:
         return _run_embedding(args)
+    if args.command == "search":
+        return _run_search(args)
 
     start = perf_counter()
     try:
@@ -69,17 +77,42 @@ def _run_chunk(manifest: Path) -> int:
     return 0
 
 
+def _configured_chunks() -> Path:
+    load_dotenv(Path.cwd() / ".env", override=False, interpolate=False, encoding="utf-8-sig")
+    configured_path = os.getenv("CHUNKS")
+    if not configured_path or not configured_path.strip():
+        raise EmbeddingError("Set CHUNKS in .env or pass an explicit input path.")
+    return Path(configured_path)
+
+
+def _run_search(args: argparse.Namespace) -> int:
+    try:
+        if args.top_k < 1:
+            raise EmbeddingError("Top-k must be at least 1.")
+        path = args.embeddings or _configured_chunks().with_name("embeddings.jsonl")
+        start = perf_counter()
+        query = embed_question(args.question, args.endpoint)
+        ready = perf_counter()
+        hits = search_local(path, query, args.top_k)
+        elapsed = perf_counter() - ready
+        for rank, hit in enumerate(hits, start=1):
+            print(f"{rank}. Cosine {hit.score:.4f} | Page {hit.page_number} | Chunk {hit.chunk_id}")
+            # Redirected Windows output can use a legacy code page that lacks PDF symbols.
+            try:
+                print(hit.text, end="\n\n")
+            except UnicodeEncodeError:
+                print(hit.text.encode(sys.stdout.encoding, errors="replace").decode(sys.stdout.encoding), end="\n\n")
+        print(f"Query embedding: {ready - start:.3f}s | Scan and ranking: {elapsed:.3f}s")
+    except (EmbeddingError, OSError, UnicodeError) as exc:
+        print(f"Search failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _run_embedding(args: argparse.Namespace) -> int:
     """Run the comparison or write a complete batch of document embeddings."""
     try:
-        chunks = args.chunks
-        if chunks is None:
-            # Keep a one-off CLI path ahead of the shell and .env defaults.
-            load_dotenv(Path.cwd() / ".env", override=False, interpolate=False, encoding="utf-8-sig")
-            configured_path = os.getenv("CHUNKS")
-            if not configured_path or not configured_path.strip():
-                raise EmbeddingError("Set CHUNKS in .env or pass the path to chunks.jsonl.")
-            chunks = Path(configured_path)
+        chunks = args.chunks or _configured_chunks()
 
         if args.command == "embed-check":
             chunk, relevant, unrelated = check_similarity(
