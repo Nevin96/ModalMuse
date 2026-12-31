@@ -6,6 +6,7 @@ from time import perf_counter
 
 from dotenv import load_dotenv
 
+from . import qdrant
 from .chunk import ChunkingError, chunk_bundle, load_tokenizer
 from .embed import DEFAULT_BATCH_SIZE, DEFAULT_ENDPOINT, EmbeddingError, check_similarity, embed_chunks
 from .ingest import IngestionError, ingest_pdf
@@ -31,7 +32,10 @@ def main() -> int:
     check.add_argument("unrelated", help="Unrelated question for comparison")
     check.add_argument("--chunk-id", help="Chunk to compare (default: first chunk)")
     check.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
+    index = commands.add_parser("index", help="Upload saved passage vectors to local Qdrant")
+    index.add_argument("--embeddings", type=Path, help="Path to embeddings.jsonl (defaults to beside CHUNKS)")
     search = commands.add_parser("search", help="Rank saved passages by exact cosine similarity")
+    search.add_argument("--backend", choices=("local", "qdrant"), default="local")
     search.add_argument("question")
     search.add_argument("--embeddings", type=Path, help="Path to embeddings.jsonl (defaults to beside CHUNKS)")
     search.add_argument("--top-k", type=int, default=5)
@@ -42,6 +46,8 @@ def main() -> int:
         return _run_chunk(args.manifest)
     if args.command in {"embed", "embed-check"}:
         return _run_embedding(args)
+    if args.command == "index":
+        return _run_index(args)
     if args.command == "search":
         return _run_search(args)
 
@@ -85,16 +91,42 @@ def _configured_chunks() -> Path:
     return Path(configured_path)
 
 
+def _run_index(args: argparse.Namespace) -> int:
+    try:
+        path = args.embeddings or _configured_chunks().with_name("embeddings.jsonl")
+        start = perf_counter()
+        with qdrant.connect() as client:
+            count = qdrant.index_embeddings(client, path)
+        print(f"Upserted {count} rows into {qdrant.COLLECTION} ({perf_counter() - start:.2f}s)")
+    except (EmbeddingError, OSError, UnicodeError) as exc:
+        print(f"Indexing failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _run_search(args: argparse.Namespace) -> int:
     try:
         if args.top_k < 1:
             raise EmbeddingError("Top-k must be at least 1.")
-        path = args.embeddings or _configured_chunks().with_name("embeddings.jsonl")
+        if args.backend == "qdrant" and args.embeddings is not None:
+            raise EmbeddingError("Use --embeddings with index or local search.")
+        if args.backend == "local":
+            path = args.embeddings or _configured_chunks().with_name("embeddings.jsonl")
         start = perf_counter()
         query = embed_question(args.question, args.endpoint)
-        ready = perf_counter()
-        hits = search_local(path, query, args.top_k)
-        elapsed = perf_counter() - ready
+        embedding_time = perf_counter() - start
+        if args.backend == "qdrant":
+            with qdrant.connect() as client:
+                qdrant.check_collection(client)
+                ready = perf_counter()
+                hits = qdrant.search_qdrant(client, query, args.top_k)
+                elapsed = perf_counter() - ready
+            timing = "Qdrant request"
+        else:
+            ready = perf_counter()
+            hits = search_local(path, query, args.top_k)
+            elapsed = perf_counter() - ready
+            timing = "Scan and ranking"
         for rank, hit in enumerate(hits, start=1):
             print(f"{rank}. Cosine {hit.score:.4f} | Page {hit.page_number} | Chunk {hit.chunk_id}")
             # Redirected Windows output can use a legacy code page that lacks PDF symbols.
@@ -102,7 +134,7 @@ def _run_search(args: argparse.Namespace) -> int:
                 print(hit.text, end="\n\n")
             except UnicodeEncodeError:
                 print(hit.text.encode(sys.stdout.encoding, errors="replace").decode(sys.stdout.encoding), end="\n\n")
-        print(f"Query embedding: {ready - start:.3f}s | Scan and ranking: {elapsed:.3f}s")
+        print(f"Query embedding: {embedding_time:.3f}s | {timing}: {elapsed:.3f}s")
     except (EmbeddingError, OSError, UnicodeError) as exc:
         print(f"Search failed: {exc}", file=sys.stderr)
         return 1

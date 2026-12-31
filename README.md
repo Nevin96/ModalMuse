@@ -69,3 +69,33 @@ uv run modelmuse search "How does a robot avoid unexpected obstacles?" --top-k 5
 Search reads `embeddings.jsonl` beside the configured `CHUNKS` file. Use `--embeddings PATH` to choose a different file or `--endpoint URL` to select the Infinity endpoint.
 
 Infinity embeds the question once. The local search scans every passage, computes cosine similarity, and keeps the highest scores. Ties follow file order. Check the page number and passage text against the PDF and record the rank of the first passage that answers the question. The CLI reports query embedding time and scan time separately.
+
+## Index and search with Qdrant
+
+Start both services and index the saved vectors once. Indexing reads `embeddings.jsonl` beside `CHUNKS` or accepts `--embeddings PATH`. Only questions need Infinity at search time.
+
+```powershell
+docker compose up -d infinity qdrant
+uv run modelmuse index
+$questionText = "How does a mobile robot localize itself while building a map?"
+uv run modelmuse search $questionText --backend local --top-k 5
+uv run modelmuse search $questionText --backend qdrant --top-k 5
+```
+
+Qdrant stores one 384-dimensional cosine vector per passage in `modelmuse_bge_small_en_v1_5`. Its Docker volume persists across restarts. A stable UUID derived from the chunk ID lets you rerun indexing after an interruption. Each batch of up to 64 points becomes searchable when its write completes. Finish indexing before comparing results. This exercise assumes a single bundle. Importing another bundle adds its chunks to the same collection, and earlier chunks remain searchable.
+
+Open the [local Qdrant dashboard](http://127.0.0.1:6333/dashboard) and browse the collection's points. Match the payload's `chunk_id` to the CLI result. Use `document_id` to identify the bundle in its manifest and `page_number` to locate the passage in the original PDF.
+
+### Exact search comparison
+
+Qdrant scores every vector in exact mode. Compare the ranked chunk IDs, allowing tied scores to swap positions. The Qdrant timer includes the local HTTP round trip and payload decoding. The local timer includes opening and parsing the JSON Lines file. Both exclude question embedding.
+
+One run on the 28-passage Mobile Robots bundle reused each question vector across both searches. All five IDs matched in order for each question. The largest absolute score difference was below 0.000001.
+
+| Question | First page | Embedding | Local scan | Qdrant request |
+| --- | ---: | ---: | ---: | ---: |
+| What are the three types of ground robots classified by locomotion? | 12 | 281 ms | 6.07 ms | 42.41 ms |
+| How does a mobile robot localize itself while building a map? | 26 | 29 ms | 5.67 ms | 31.33 ms |
+| How does the potential fields method avoid obstacles while planning a path? | 27 | 16 ms | 5.61 ms | 24.71 ms |
+
+These are individual observations on one small PDF. Use repeated queries and larger collections to measure how retrieval time changes with corpus size.
